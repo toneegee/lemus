@@ -59,7 +59,7 @@ The machine builds into Lemus from the repo root (see the top-level README). Its
 ## Using it
 
 The editor is the 606's top panel; the bar under it has SYNC (the host's transport as the DIN
-sync input), SERVICE, the status line and `?` (key list).
+sync input), SWING, SERVICE, the status line and `?` (key list).
 
 - **MODE** (rotary): TRACK WRITE, TRACK PLAY, PATTERN PLAY, PATTERN WRITE.
 - **TRACK / INSTRUMENT** (rotary): AC, BD, SD, LT, HT, CY, OH, CH, or tracks 1-8.
@@ -84,6 +84,15 @@ MIDI plays the voices directly (General MIDI drum notes: 36 BD, 38 SD, 43 LT, 50
 42 CH), velocity 100 and up accented. With SYNC on, the host's transport runs the sequencer (24
 clocks a quarter note, as DIN sync). The open hat's length follows TEMPO even when synced, as on the
 real unit (its shut-off is clocked by the internal tempo oscillator).
+
+**SWING** is not on the 606: it is a clock mod (`core/swing.h`). It bends the clock the CPU counts so
+that the second 16th of each eighth note comes late, the eighth notes keeping their length (the tempo
+doesn't move): 50 % is the stock unit, straight; 66 % a triplet shuffle; 75 % the first 16th three
+times the second. The firmware is untouched and still counts six clocks a step. On the internal
+clock the eighth notes count from a run's first step (and again after TAP's STEP RESET), and the tempo
+oscillator itself is bent, so the open hat's shut-off bends with it as on a modded unit; synced, the
+host's eighth notes are the grid. At SCALE 2 (32nds) steps swing in pairs; at SCALE 3 and 4 the
+triplets bend with the 16th grid. Drag it, Shift for fine, wheel, double-click for 50 %.
 
 **SERVICE** takes the panel off: the sub, main and switch boards as the service notes draw them
 (component side, `docs/boards.md`), the knobs on their pots and the keys on their switches, still

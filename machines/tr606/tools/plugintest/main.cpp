@@ -501,6 +501,21 @@ void sequencer(const juce::MemoryBlock &rom, double rate, const juce::File &dir)
 		const double bar = t[9] - t[0];
 		check(std::abs(bar - 2.0) < 0.03, "a bar of 16 sixteenths at 120 BPM lasts 2 s (" + juce::String(bar, 3) + " s)");
 	}
+	{ // SWING at 75 %: step 14 (SD) a half 16th late, the odd steps and the bar where they were
+		set(p, TR606Processor::kSwingId, 75.0f);
+		press(p, ph, TR606Processor::RunStop, rate, 20);
+		const auto sw = onsets(run(p, ph, 4.0, rate), rate);
+		press(p, ph, TR606Processor::RunStop, rate, 20);
+		set(p, TR606Processor::kSwingId, 50.0f);
+		if (sw.size() >= 10) {
+			const double late = sw[7] - sw[0] - 13 * 0.125, bar = sw[9] - sw[0];
+			check(std::abs(late - 0.0625) < 0.006 && std::abs(sw[8] - sw[0] - 14 * 0.125) < 0.006 && std::abs(bar - 2.0) < 0.03,
+			      "SWING 75 %: step 14 " + juce::String(late * 1000, 1) + " ms late (62.5 expected), step 15 on time, the bar " +
+			          juce::String(bar, 3) + " s");
+		} else {
+			check(false, "SWING 75 %: the pattern plays (" + juce::String(int(sw.size())) + " onsets)");
+		}
+	}
 	const auto ram = p.ram();
 	int nibbles = 0;
 	for (auto n : ram)
@@ -841,6 +856,61 @@ int romDiff(const juce::File &dir)
 	return 0;
 }
 
+// SWING (a clock mod, core/swing.h): the parameter, and the clock it bends, without the ROM.
+void swingChecks()
+{
+	std::printf("\nSWING (not on the 606, a clock mod)\n");
+	TR606Processor p(nullptr);
+	auto *sw = p.params().getParameter(TR606Processor::kSwingId);
+	check(sw != nullptr && sw->getText(sw->getDefaultValue(), 32) == "50.0 %", "a parameter, 50 % (straight, the stock 606) by default");
+	check(sw != nullptr && sw->getText(sw->getValueForText("66"), 32) == "66.0 %" && sw->getText(sw->getValueForText("66.0 %"), 32) == "66.0 %",
+	      "its readout types back: \"66\" and \"66.0 %\" read 66.0 %");
+	check(tr606::swingAmount(50) == 0 && std::abs(tr606::swingAmount(75) - 0.5) < 1e-12 && tr606::swingAmount(90) == 0.5,
+	      "50 % bends nothing, 75 % makes the first 16th 1.5 of a straight one (three times the second)");
+
+	// The internal clock: TP-3 as the processor runs it, the CPU's steps every six clocks from the
+	// first. Each step's length, against a straight 16th.
+	for (double pct : {50.0, 62.5, 75.0}) {
+		const double s = tr606::swingAmount(pct), rate = 48000, rot = 0.5;
+		tr606::TempoOsc osc;
+		tr606::SwingClock sc;
+		sc.start();
+		bool was = false;
+		long edges = 0;
+		std::vector<double> stepAt;
+		for (long i = 0; i < long(rate * 4) && stepAt.size() < 17; ++i) {
+			const bool tp3 = osc.advance(sc.speed(s) / rate, rot);
+			if (tp3 && !was) {
+				sc.clockEdge();
+				if (edges++ % 6 == 0) {
+					stepAt.push_back(double(i) / rate);
+					sc.stepPulse();
+				}
+			}
+			was = tp3;
+		}
+		const double sixteenth = 6 / (2 * tr606::TempoOsc::tp3Hz(rot)) * 2; // six TP-3 periods
+		bool ok = stepAt.size() == 17;
+		double worst = 0;
+		for (size_t k = 0; ok && k + 1 < stepAt.size(); ++k) {
+			const double want = sixteenth * (k % 2 == 0 ? 1 + s : 1 - s);
+			worst = std::max(worst, std::abs(stepAt[k + 1] - stepAt[k] - want) / sixteenth);
+		}
+		const double bar = ok ? stepAt[16] - stepAt[0] : 0;
+		check(ok && worst < 0.01 && std::abs(bar - 16 * sixteenth) < 1e-3 * bar,
+		      "internal clock at " + juce::String(pct, 1) + " %: 16ths of " + juce::String((1 + s) * 100, 1) + " and " +
+		          juce::String((1 - s) * 100, 1) + " % of straight (worst off " + juce::String(worst * 100, 2) +
+		          " %), the bar as long as straight (" + juce::String(bar, 4) + " s)");
+	}
+	// Synced: the host's eighth notes are the grid; on-beat clocks stay where the host has them.
+	{
+		const double s = tr606::swingAmount(75);
+		const double q1 = tr606::swungQuarters(0.25 * 1.5, s), q2 = tr606::swungQuarters(1.0, s), q3 = tr606::swungQuarters(0.5, s);
+		check(std::abs(q1 - 0.25) < 1e-12 && std::abs(q2 - 1.0) < 1e-12 && std::abs(q3 - 0.5) < 1e-12,
+		      "synced at 75 %: the second 16th of each eighth falls three quarters of the way through it, the eighths where the host has them");
+	}
+}
+
 int main(int argc, char **argv)
 {
 	if (argc >= 3 && std::string(argv[1]) == "--panel")
@@ -854,6 +924,7 @@ int main(int argc, char **argv)
 	const double rate = 48000;
 	voiceMode(rate, dir);
 	sleepWake(rate);
+	swingChecks();
 	const auto rom = loadRom();
 	if (rom.getSize() == 2048) {
 		sequencer(rom, rate, dir);

@@ -63,6 +63,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout TR606Processor::createLayout
 		StringArray{"1 AC", "2 BD", "3 SD", "4 LT", "5 HT", "6 CY", "7 OH", "8 CH"}, 0));
 	p.push_back(std::make_unique<AudioParameterChoice>(ParameterID{kScaleId, 1}, "Scale", StringArray{"1", "2", "3", "4"}, 0));
 	p.push_back(std::make_unique<AudioParameterBool>(ParameterID{"sync", 1}, "Sync to Host", false));
+	// SWING: not on the 606, a clock mod (core/swing.h); 50 % is the stock unit
+	p.push_back(std::make_unique<AudioParameterFloat>(
+		ParameterID{kSwingId, 1}, "Swing", NormalisableRange<float>(float(tr606::kSwingMinPercent), float(tr606::kSwingMaxPercent), 0.0f),
+		float(tr606::kSwingMinPercent),
+		AudioParameterFloatAttributes()
+			.withStringFromValueFunction([](float v, int) { return String(v, 1) + " %"; })
+			.withValueFromStringFunction([number](const String &t) {
+				return jlimit(float(tr606::kSwingMinPercent), float(tr606::kSwingMaxPercent), number(t));
+			})));
 	return {p.begin(), p.end()};
 }
 
@@ -78,6 +87,7 @@ TR606Processor::TR606Processor(const juce::MemoryBlock *rom, lemus::Artwork artw
 	m_instrument = get(kInstrumentId);
 	m_scale = get(kScaleId);
 	m_sync = get("sync");
+	m_swing = get(kSwingId);
 	m_volume = get("volume");
 	m_romOk = rom != nullptr && m_machine.setRom(static_cast<const uint8_t *>(rom->getData()), rom->getSize());
 	m_machine.writeFactoryRhythms(); // a new instance holds the sample rhythms; a session's own RAM replaces them
@@ -253,8 +263,11 @@ void TR606Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBu
 				m_machine.setKey(K::Bar, e.down);
 			else if (e.key == Group)
 				m_machine.setKey(K::Group, e.down);
-			else if (e.key == Tap)
+			else if (e.key == Tap) {
 				m_tapDown = e.down;
+				if (e.down && juce::jlimit(0, 3, int(m_mode->load())) == 2) // PATTERN PLAY: TAP running is STEP RESET,
+					m_swingClock.realign();                                   // step 1 comes again at the next step
+			}
 			else if (e.key == RunStop && e.down && !synced && m_romOk && power)
 				m_runFF = !m_runFF;
 		}
@@ -262,6 +275,10 @@ void TR606Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBu
 	}
 	applyPanelSwitches();
 	const bool run = synced || m_runFF;
+	const double swing = tr606::swingAmount(m_swing->load());
+	if (run && !m_wasRunning)
+		m_swingClock.start(); // count the eighth notes from the run's first step
+	m_wasRunning = run;
 	{
 		const juce::SpinLock::ScopedLockType lock(m_uiNoteLock);
 		if (power)
@@ -295,12 +312,17 @@ void TR606Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBu
 				handleMidi(juce::MidiMessage::noteOn(10, h.note, h.velocity));
 		}
 		// The internal oscillator runs while stopped and while synced: its TP-3 clocks the CPU on
-		// its own; its output reaches the open hat's shut-off either way.
-		const bool tp3 = power && m_osc.advance(1.0 / m_rate, tempo);
+		// its own; its output reaches the open hat's shut-off either way. SWING (core/swing.h) bends
+		// it while the internal clock runs the sequencer, and bends the host's clock when synced.
+		const double speed = run && !synced ? m_swingClock.speed(swing) : 1.0;
+		const bool tp3 = power && m_osc.advance(speed / m_rate, tempo);
+		if (tp3 && !m_tp3Was)
+			m_swingClock.clockEdge();
+		m_tp3Was = tp3;
 		m_tclk[size_t(i)] = power && m_osc.pulsed() ? 1 : 0;
 		bool clock = tp3;
 		if (synced) {
-			const double phase = (ppq + i * bpm / 60.0 / m_rate) * 24.0;
+			const double phase = tr606::swungQuarters(ppq + i * bpm / 60.0 / m_rate, swing) * 24.0;
 			clock = phase - std::floor(phase) < 0.5;
 		}
 		if (m_romOk && power) {
@@ -309,6 +331,10 @@ void TR606Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBu
 			m_machine.setStatus(S::Clock, clock);
 			m_machine.setStatus(S::Tap, m_tapDown);
 			m_machine.tick(m_rate);
+			if (m_machine.stepPulses() != m_pulsesSeen) {
+				m_pulsesSeen = m_machine.stepPulses();
+				m_swingClock.stepPulse();
+			}
 		}
 		// the lines the voice board sees: the CPU's ports; a MIDI note's own trigger takes them over
 		// for its pulse with its voices' lines (between steps the CPU leaves the CY and HT lines high,
