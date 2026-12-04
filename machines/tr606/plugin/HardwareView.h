@@ -60,7 +60,7 @@ public:
 	void serviceView(float zoom, juce::Point<float> centreMm); // tools: zoomed onto a point of the boards
 
 private:
-	enum class HitKind { None, Knob, Switch, Slide, Key, BarSync, BarHelp, BarService, Board, Drawer, TrimRow, Trimmer };
+	enum class HitKind { None, Knob, Switch, Slide, Key, BarSync, BarSwing, BarHelp, BarService, Board, Drawer, TrimRow, Trimmer };
 	struct Hit {
 		HitKind kind = HitKind::None;
 		int index = -1; // element index
@@ -130,7 +130,8 @@ private:
 	juce::Point<float> m_dragStart;
 	lemus::panel::Keys m_held; // by element: the keys held by the mouse and the computer keyboard
 	lemus::panel::Bar m_bar{kWidth, kPanelHeight, kBarHeight};
-	int m_barSync = -1, m_barService = -1;
+	int m_barSync = -1, m_barSwing = -1, m_barService = -1;
+	void setSwingFromBar(float x);
 	bool m_showHelp = false;
 
 	bool m_service = false;                // SERVICE: the panel off

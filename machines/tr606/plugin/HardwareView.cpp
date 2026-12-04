@@ -344,6 +344,8 @@ HardwareView::HardwareView(TR606Processor &p) : m_proc(p)
 		repaint();
 	});
 	m_barSync = m_bar.add(lemus::panel::Bar::kSync, "OFF: the 606's own clock. HOST: run from the DAW's transport (DIN sync)");
+	m_barSwing = m_bar.add(lemus::panel::Bar::kSlider, "SWING: not on the 606, a clock mod. The second 16th of each eighth note "
+	                                                    "comes late (50 %: straight, the stock 606; 75 %: the first 16th three times the second)");
 	m_barService = m_bar.add(lemus::panel::Bar::kService);
 	m_svc = p.service();
 	m_snap = p.snapshot();
@@ -376,6 +378,15 @@ void HardwareView::setParamValue(const juce::String &id, float v)
 {
 	if (auto *p = m_proc.params().getParameter(id))
 		p->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, v));
+}
+
+// SWING's label is short: its value ("62.5 %") gets the room
+constexpr float kSwingLabelWidth = 60;
+
+void HardwareView::setSwingFromBar(float x)
+{
+	const auto track = lemus::panel::barSliderTrack(m_bar[m_barSwing], kSwingLabelWidth);
+	setParamValue(TR606Processor::kSwingId, (x - track.getX()) / track.getWidth());
 }
 
 int HardwareView::choiceCount(const juce::String &id) const
@@ -793,6 +804,12 @@ void HardwareView::drawBar(juce::Graphics &g)
 	panel::drawBarBackground(g, m_bar);
 	const bool sync = paramValue("sync") > 0.5f;
 	panel::drawPill(g, m_bar[m_barSync], sync ? "SYNC: HOST" : "SYNC: OFF", sync, m_hover.kind == HitKind::BarSync, kMono);
+	{
+		const auto *swing = m_proc.params().getParameter(TR606Processor::kSwingId);
+		panel::drawBarSlider(g, m_bar[m_barSwing], "SWING", paramValue(TR606Processor::kSwingId),
+		                     swing ? swing->getCurrentValueAsText() : juce::String(),
+		                     m_hover.kind == HitKind::BarSwing || m_drag.kind == HitKind::BarSwing, kMono, kSwingLabelWidth);
+	}
 	panel::drawPill(g, m_bar[m_barService], "SERVICE", m_service, m_hover.kind == HitKind::BarService, kMono);
 	const bool dot = offDefault();
 	if (dot) { // a trimmer off the factory's trim
@@ -829,6 +846,7 @@ void HardwareView::drawBar(juce::Graphics &g)
 	g.setColour(panel::col::accent);
 	g.drawText(voices.trimEnd(), juce::Rectangle<float>(voicesX, float(kPanelHeight), kVoicesW, float(kBarHeight)), juce::Justification::centredRight);
 	const int tip = m_hover.kind == HitKind::BarSync      ? m_barSync
+	              : m_hover.kind == HitKind::BarSwing   ? m_barSwing
 	              : m_hover.kind == HitKind::BarService ? m_barService
 	              : m_hover.kind == HitKind::BarHelp    ? panel::Bar::kHelp
 	                                                    : -1;
@@ -856,6 +874,7 @@ void HardwareView::drawHelp(juce::Graphics &g)
 	                           "MIDI notes play the voices directly (36 BD, 38 SD, 43 LT, 50 HT, 49 CY, 46 OH, 42 CH):",
 	                           "velocity 100 and up accents.",
 	                           "SYNC: HOST runs the sequencer from the DAW transport (DIN sync: run + 24 ppqn clock).",
+	                           "SWING (not on the 606, a clock mod): the second 16th of each eighth note comes late; 50 % is straight.",
 	                           "SERVICE: the panel off. Wheel or pinch zooms, drag moves the boards; drag a trimmer on its board",
 	                           "or its row; double-click one for the factory's trim.",
 	                       }),
@@ -926,6 +945,7 @@ HardwareView::Hit HardwareView::hitAt(juce::Point<float> px) const
 		const int i = m_bar.hit(px);
 		return i == lemus::panel::Bar::kHelp ? Hit{HitKind::BarHelp, -1}
 		     : i == m_barSync               ? Hit{HitKind::BarSync, -1}
+		     : i == m_barSwing              ? Hit{HitKind::BarSwing, -1}
 		     : i == m_barService            ? Hit{HitKind::BarService, -1}
 		                                    : Hit{};
 	}
@@ -981,6 +1001,12 @@ void HardwareView::mouseDown(const juce::MouseEvent &e)
 	if (h.kind == HitKind::BarSync) {
 		setParamValue("sync", paramValue("sync") > 0.5f ? 0.0f : 1.0f);
 		m_drag = {};
+	} else if (h.kind == HitKind::BarSwing) {
+		// as the other bars' sliders: the click sets it where it lands on the track
+		m_dragStartValue = paramValue(TR606Processor::kSwingId);
+		if (auto *p = m_proc.params().getParameter(TR606Processor::kSwingId))
+			p->beginChangeGesture();
+		setSwingFromBar(e.position.x);
 	} else if (h.kind == HitKind::BarService) {
 		showService(!m_service);
 		m_drag = {};
@@ -1029,6 +1055,12 @@ void HardwareView::mouseDrag(const juce::MouseEvent &e)
 		serviceDrag(e);
 		return;
 	}
+	if (m_drag.kind == HitKind::BarSwing) {
+		// shift: a tenth as far from where the drag started, for small steps
+		setSwingFromBar(e.mods.isShiftDown() ? m_dragStart.x + (e.position.x - m_dragStart.x) * 0.1f : e.position.x);
+		repaint();
+		return;
+	}
 	if (m_drag.index < 0)
 		return;
 	const auto &el = elements()[size_t(m_drag.index)];
@@ -1054,7 +1086,10 @@ void HardwareView::mouseUp(const juce::MouseEvent &e)
 		repaint();
 		return;
 	}
-	if (m_drag.kind == HitKind::Key) {
+	if (m_drag.kind == HitKind::BarSwing) {
+		if (auto *p = m_proc.params().getParameter(TR606Processor::kSwingId))
+			p->endChangeGesture();
+	} else if (m_drag.kind == HitKind::Key) {
 		m_held.mouseUp(m_drag.index);
 	} else if (m_drag.kind == HitKind::Knob) {
 		if (auto *p = m_proc.params().getParameter(elements()[size_t(m_drag.index)].param))
@@ -1075,6 +1110,15 @@ void HardwareView::mouseUp(const juce::MouseEvent &e)
 void HardwareView::mouseDoubleClick(const juce::MouseEvent &e)
 {
 	const auto h = hitAt(e.position);
+	if (h.kind == HitKind::BarSwing) {
+		if (auto *p = m_proc.params().getParameter(TR606Processor::kSwingId)) {
+			p->beginChangeGesture();
+			p->setValueNotifyingHost(p->getDefaultValue());
+			p->endChangeGesture();
+		}
+		repaint();
+		return;
+	}
 	if (m_service && h.kind != HitKind::Knob) {
 		serviceDoubleClick(h);
 		return;
@@ -1089,6 +1133,15 @@ void HardwareView::mouseDoubleClick(const juce::MouseEvent &e)
 void HardwareView::mouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &w)
 {
 	const auto h = hitAt(e.position);
+	if (h.kind == HitKind::BarSwing) {
+		if (auto *p = m_proc.params().getParameter(TR606Processor::kSwingId)) {
+			p->beginChangeGesture();
+			p->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, p->getValue() + (w.deltaY + w.deltaX) * (e.mods.isShiftDown() ? 0.05f : 0.25f)));
+			p->endChangeGesture();
+		}
+		repaint();
+		return;
+	}
 	if (m_service && h.kind != HitKind::Knob && h.kind != HitKind::Switch && h.kind != HitKind::Slide) {
 		serviceWheel(e, w, h);
 		return;

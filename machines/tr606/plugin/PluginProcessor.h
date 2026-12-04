@@ -2,6 +2,7 @@
 
 #include "Service.h"
 #include "tr606/core/machine.h"
+#include "tr606/core/swing.h"
 #include "tr606/core/tempo.h"
 #include "tr606/core/voiceboard.h"
 
@@ -116,6 +117,7 @@ public:
 	static constexpr const char *kModeId = "mode";
 	static constexpr const char *kInstrumentId = "instrument";
 	static constexpr const char *kScaleId = "scale";
+	static constexpr const char *kSwingId = "swing"; // the bar's SWING (a clock mod, core/swing.h)
 
 private:
 	static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -130,7 +132,7 @@ private:
 		std::atomic<float> *value = nullptr;
 	};
 	std::vector<KnobRef> m_knobs;
-	std::atomic<float> *m_tempo, *m_mode, *m_instrument, *m_scale, *m_sync, *m_volume;
+	std::atomic<float> *m_tempo, *m_mode, *m_instrument, *m_scale, *m_sync, *m_volume, *m_swing;
 
 	juce::SpinLock m_uiNoteLock;
 	std::vector<std::pair<int, int>> m_uiNotes; // playNote's, for the next block
@@ -142,6 +144,9 @@ private:
 	tr606::Machine m_machine;
 	tr606::VoiceBoard m_board;
 	tr606::TempoOsc m_osc;
+	tr606::SwingClock m_swingClock; // SWING on the internal clock
+	bool m_wasRunning = false, m_tp3Was = false;
+	unsigned m_pulsesSeen = 0;
 	bool m_romOk = false;
 	lemus::Artwork m_artwork;
 	double m_rate = 44100;
